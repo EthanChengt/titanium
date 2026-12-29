@@ -1,0 +1,84 @@
+name: Build Titanium APK (free runners)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: titanium-build
+
+# Each job is limited to 6 hours, so the compile is split into stages sharing a cache
+jobs:
+  s1:
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 1 }
+  s2:
+    needs: s1
+    if: needs.s1.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 2 }
+  s3:
+    needs: s2
+    if: needs.s2.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 3 }
+  s4:
+    needs: s3
+    if: needs.s3.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 4 }
+  s5:
+    needs: s4
+    if: needs.s4.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 5 }
+  s6:
+    needs: s5
+    if: needs.s5.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 6 }
+  s7:
+    needs: s6
+    if: needs.s6.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 7 }
+  s8:
+    needs: s7
+    if: needs.s7.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 8 }
+  s9:
+    needs: s8
+    if: needs.s8.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 9 }
+  s10:
+    needs: s9
+    if: needs.s9.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    secrets: inherit
+    with: { stage: 10 }
+  result:
+    needs: [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          DONE: ${{ join(needs.*.outputs.done, ' ') }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          case "$DONE $RESULTS" in
+            *true*) echo "APK is in this run's Artifacts." ;;
+            *failure*) echo "A stage failed, see its error log."; exit 1 ;;
+            *) echo "Not finished. Run the workflow again to continue from the cache."; exit 1 ;;
+          esac

@@ -1,0 +1,82 @@
+name: Build stage
+
+on:
+  workflow_call:
+    inputs:
+      stage: { type: number, required: true }
+    outputs:
+      done:
+        value: ${{ jobs.build.outputs.done }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      done: ${{ steps.build.outputs.done }}
+    env:
+      CCACHE_DIR: /home/runner/ccache
+      CCACHE_MAXSIZE: 9G
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPILERCHECK: "%compiler% --version"
+    steps:
+      - name: Start timer
+        run: echo "DEADLINE=$(( $(date +%s) + 320*60 ))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/local/.ghcup /opt/ghc /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          sudo fallocate -l 16G /swapfile2
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2
+          sudo swapon /swapfile2
+          df -h /
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/ccache
+          key: titanium-${{ github.run_id }}-${{ inputs.stage }}-${{ github.run_attempt }}
+          restore-keys: titanium-
+
+      - name: Build
+        id: build
+        env:
+          LOCAL_TEST_JKS: ${{ secrets.LOCAL_TEST_JKS }}
+          STORE_TEST_JKS: ${{ secrets.STORE_TEST_JKS }}
+        run: |
+          set -o pipefail
+          bash ci.sh 2>&1 | tee "$HOME/build.log"
+
+      - name: Save compiler cache
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/ccache
+          key: titanium-${{ github.run_id }}-${{ inputs.stage }}-${{ github.run_attempt }}
+
+      - name: Collect error log
+        if: failure()
+        run: |
+          mkdir -p "$HOME/logs"
+          touch "$HOME/build.log"
+          grep -E -A20 '^ERROR|^FAILED|(fatal )?error:|Error:|^Patch failed' "$HOME/build.log" | head -n 300 > "$HOME/logs/errors.txt" || true
+          tail -n 150 "$HOME/build.log" >> "$HOME/logs/errors.txt"
+
+      - name: Upload error log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: error-log-s${{ inputs.stage }}-${{ github.run_attempt }}
+          path: /home/runner/logs
+
+      - name: Upload APK
+        if: steps.build.outputs.done == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: titanium-arm64
+          path: out-apk/*.apk
+          if-no-files-found: error
