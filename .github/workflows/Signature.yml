@@ -23,14 +23,14 @@ jobs:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
           KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
         run: |
-          echo "--- SIGNING_KEY_BASE64: non-base64 chars (first 200 bytes) ---"
-          printf '%s' "$SIGNING_KEY_BASE64" | LC_ALL=C tr -d 'A-Za-z0-9+/=' | head -c 200 | od -c || true
-          echo "--- SIGNING_KEY_BASE64: tail bytes ---"
-          printf '%s' "$SIGNING_KEY_BASE64" | tail -c 20 | od -c || true
-          echo "--- SIGNING_KEY_BASE64: length mod 4 ---"
-          printf '%s' "$SIGNING_KEY_BASE64" | wc -c | awk '{print $1 % 4}'
+          echo "--- KEYSTORE_PROPERTIES head 200 ---"
+          printf '%s' "$KEYSTORE_PROPERTIES" | head -c 200; echo
           echo "--- KEYSTORE_PROPERTIES: non-base64 chars (first 200 bytes) ---"
           printf '%s' "$KEYSTORE_PROPERTIES" | LC_ALL=C tr -d 'A-Za-z0-9+/=' | head -c 200 | od -c || true
+          echo "--- KEYSTORE_PROPERTIES: length mod 4 ---"
+          printf '%s' "$KEYSTORE_PROPERTIES" | wc -c | awk '{print $1 % 4}'
+          echo "--- KEYSTORE_PROPERTIES: contains '=' in middle? ---"
+          printf '%s' "$KEYSTORE_PROPERTIES" | LC_ALL=C tr -cd '=' | wc -c
 
       - name: Restore and verify
         env:
@@ -39,25 +39,38 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 只保留 base64 字符：删掉 \r、\n、字面量 \n 里的反斜杠和 n、引号、BOM、空格等一切杂质
-          # 同时把 URL-safe 的 - _ 归一化成 + /
+          # ===== 1. 解码 keystore =====
           printf '%s' "$SIGNING_KEY_BASE64" \
             | LC_ALL=C tr -cd 'A-Za-z0-9+/=_-' \
             | tr '_-' '/+' \
             | base64 --decode > release.keystore
-
           test -s release.keystore || { echo "decoded keystore is empty"; exit 1; }
-
-          # 校验 JKS 魔数：前 4 字节应为 fe ed fe ed
           echo "--- keystore magic (expect: fe ed fe ed) ---"
           head -c 4 release.keystore | od -An -tx1
 
-          printf '%s' "$KEYSTORE_PROPERTIES" \
-            | LC_ALL=C tr -cd 'A-Za-z0-9+/=_-' \
-            | tr '_-' '/+' \
-            | base64 --decode > keystore.properties
+          # ===== 2. 解码 properties（智能判断：明文 or base64） =====
+          if printf '%s' "$KEYSTORE_PROPERTIES" | grep -qE '^(storePassword|keyAlias|storeFile|keyPassword)='; then
+            echo "KEYSTORE_PROPERTIES looks like PLAINTEXT -> writing directly"
+            printf '%s\n' "$KEYSTORE_PROPERTIES" > keystore.properties
+          else
+            echo "KEYSTORE_PROPERTIES looks like BASE64 -> decoding"
+            CLEAN=$(printf '%s' "$KEYSTORE_PROPERTIES" \
+              | LC_ALL=C tr -cd 'A-Za-z0-9+/=_-' \
+              | tr '_-' '/+' \
+              | tr -d '\n\r')
+            # base64 只允许末尾 padding；把中间可能存在的 '=' 全部删掉，重新补正确的 padding
+            CLEAN=$(printf '%s' "$CLEAN" | tr -d '=')
+            LEN=${#CLEAN}
+            case $((LEN % 4)) in
+              1) echo "ERROR: base64 length mod 4 == 1, secret is corrupted/truncated"; exit 1 ;;
+              2) CLEAN="${CLEAN}==" ;;
+              3) CLEAN="${CLEAN}=" ;;
+            esac
+            printf '%s' "$CLEAN" | base64 --decode > keystore.properties
+          fi
           test -s keystore.properties || { echo "decoded properties is empty"; exit 1; }
 
+          # ===== 3. 解析 properties =====
           STORE_PASSWORD=$(grep -E '^storePassword=' keystore.properties | cut -d= -f2- | tr -d '\r')
           KEY_ALIAS=$(grep -E '^keyAlias=' keystore.properties | cut -d= -f2- | tr -d '\r')
           STORE_FILE=$(grep -E '^storeFile=' keystore.properties | cut -d= -f2- | tr -d '\r')
@@ -70,11 +83,11 @@ jobs:
           file release.keystore
           sha256sum release.keystore
 
+          # ===== 4. 验证 keystore =====
           keytool -list -keystore release.keystore \
             -storepass "$STORE_PASSWORD" \
             -alias "$KEY_ALIAS" > /dev/null
           echo "keystore OK"
-
           echo "properties OK"
 
       - name: Cleanup
