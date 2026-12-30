@@ -11,42 +11,41 @@ jobs:
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
           KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           test -n "$SIGNING_KEY_BASE64" || { echo "SIGNING_KEY_BASE64 missing"; exit 1; }
           test -n "$KEYSTORE_PROPERTIES" || { echo "KEYSTORE_PROPERTIES missing"; exit 1; }
-          test -n "$KEYSTORE_PASSWORD" || { echo "KEYSTORE_PASSWORD missing"; exit 1; }
-          test -n "$KEY_ALIAS" || { echo "KEY_ALIAS missing"; exit 1; }
           echo "SIGNING_KEY_BASE64 length: ${#SIGNING_KEY_BASE64}"
           echo "KEYSTORE_PROPERTIES length: ${#KEYSTORE_PROPERTIES}"
           echo "all secrets present"
 
-      - name: Restore and verify keystore
+      - name: Restore and verify
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
         run: |
           printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > release.keystore
           test -s release.keystore || { echo "decoded keystore is empty"; exit 1; }
+
+          printf '%s' "$KEYSTORE_PROPERTIES" | base64 --decode > keystore.properties
+          test -s keystore.properties || { echo "decoded properties is empty"; exit 1; }
+
+          STORE_PASSWORD=$(grep -E '^storePassword=' keystore.properties | cut -d= -f2- | tr -d '\r')
+          KEY_ALIAS=$(grep -E '^keyAlias=' keystore.properties | cut -d= -f2- | tr -d '\r')
+          STORE_FILE=$(grep -E '^storeFile=' keystore.properties | cut -d= -f2- | tr -d '\r')
+
+          test -n "$STORE_PASSWORD" || { echo "storePassword not found"; exit 1; }
+          test -n "$KEY_ALIAS" || { echo "keyAlias not found"; exit 1; }
+          test -n "$STORE_FILE" || { echo "storeFile not found"; exit 1; }
+
+          echo "storeFile=$STORE_FILE"
           file release.keystore
           sha256sum release.keystore
+
           keytool -list -keystore release.keystore \
-            -storepass "$KEYSTORE_PASSWORD" \
+            -storepass "$STORE_PASSWORD" \
             -alias "$KEY_ALIAS" > /dev/null
           echo "keystore OK"
 
-      - name: Verify keystore.properties
-        env:
-          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
-        run: |
-          printf '%s' "$KEYSTORE_PROPERTIES" | base64 --decode > keystore.properties
-          test -s keystore.properties || { echo "decoded properties is empty"; exit 1; }
-          grep -q '^storeFile=' keystore.properties || { echo "storeFile missing"; exit 1; }
-          grep -q '^storePassword=' keystore.properties || { echo "storePassword missing"; exit 1; }
-          grep -q '^keyAlias=' keystore.properties || { echo "keyAlias missing"; exit 1; }
-          grep -q '^keyPassword=' keystore.properties || { echo "keyPassword missing"; exit 1; }
           echo "properties OK"
 
       - name: Cleanup
