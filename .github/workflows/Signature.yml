@@ -18,15 +18,44 @@ jobs:
           echo "KEYSTORE_PROPERTIES length: ${#KEYSTORE_PROPERTIES}"
           echo "all secrets present"
 
+      - name: Debug secret charset
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+        run: |
+          echo "--- SIGNING_KEY_BASE64: non-base64 chars (first 200 bytes) ---"
+          printf '%s' "$SIGNING_KEY_BASE64" | LC_ALL=C tr -d 'A-Za-z0-9+/=' | head -c 200 | od -c || true
+          echo "--- SIGNING_KEY_BASE64: tail bytes ---"
+          printf '%s' "$SIGNING_KEY_BASE64" | tail -c 20 | od -c || true
+          echo "--- SIGNING_KEY_BASE64: length mod 4 ---"
+          printf '%s' "$SIGNING_KEY_BASE64" | wc -c | awk '{print $1 % 4}'
+          echo "--- KEYSTORE_PROPERTIES: non-base64 chars (first 200 bytes) ---"
+          printf '%s' "$KEYSTORE_PROPERTIES" | LC_ALL=C tr -d 'A-Za-z0-9+/=' | head -c 200 | od -c || true
+
       - name: Restore and verify
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
           KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
         run: |
-          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > release.keystore
+          set -euo pipefail
+
+          # 只保留 base64 字符：删掉 \r、\n、字面量 \n 里的反斜杠和 n、引号、BOM、空格等一切杂质
+          # 同时把 URL-safe 的 - _ 归一化成 + /
+          printf '%s' "$SIGNING_KEY_BASE64" \
+            | LC_ALL=C tr -cd 'A-Za-z0-9+/=_-' \
+            | tr '_-' '/+' \
+            | base64 --decode > release.keystore
+
           test -s release.keystore || { echo "decoded keystore is empty"; exit 1; }
 
-          printf '%s' "$KEYSTORE_PROPERTIES" | base64 --decode > keystore.properties
+          # 校验 JKS 魔数：前 4 字节应为 fe ed fe ed
+          echo "--- keystore magic (expect: fe ed fe ed) ---"
+          head -c 4 release.keystore | od -An -tx1
+
+          printf '%s' "$KEYSTORE_PROPERTIES" \
+            | LC_ALL=C tr -cd 'A-Za-z0-9+/=_-' \
+            | tr '_-' '/+' \
+            | base64 --decode > keystore.properties
           test -s keystore.properties || { echo "decoded properties is empty"; exit 1; }
 
           STORE_PASSWORD=$(grep -E '^storePassword=' keystore.properties | cut -d= -f2- | tr -d '\r')
