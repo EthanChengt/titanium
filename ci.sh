@@ -86,6 +86,11 @@ ARGS
 gn gen out/Default
 df -h /
 
+# chrome/browser/bookmarks/android includes a generated header without depending on it,
+# so a fast cached build can compile it too early. Generate the header first.
+autoninja -C out/Default components/user_data_importer/mojom:mojom \
+    || echo "warning: could not pre-generate the bookmark parser headers"
+
 left=$(( DEADLINE - $(date +%s) ))
 [ "$left" -gt 600 ] || { echo "error: setup left no time to compile"; exit 1; }
 code=0
