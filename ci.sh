@@ -66,6 +66,13 @@ source "$SCRIPT_DIR/patch.sh"
 set -e
 python3 "$SCRIPT_DIR/i18n.py"
 
+# your own source changes: every custom-patches/*.patch, applied in name order
+for p in "$SCRIPT_DIR"/custom-patches/*.patch; do
+    [ -e "$p" ] || continue
+    echo "custom patch: $p"
+    git apply --verbose "$p" || { echo "error: cannot apply $p"; exit 1; }
+done
+
 # Lighter than a release build, so that it fits a 4 core / 16 GB machine
 grep -vE '^(target_cpu|symbol_level|generate_linker_map) ' "$SCRIPT_DIR/args.gn" > out/Default/args.gn
 cat >> out/Default/args.gn <<'ARGS'
@@ -88,8 +95,9 @@ df -h /
 
 # chrome/browser/bookmarks/android includes a generated header without depending on it,
 # so a fast cached build can compile it too early. Generate the header first.
-autoninja -C out/Default components/user_data_importer/mojom:mojom \
-    || echo "warning: could not pre-generate the bookmark parser headers"
+H=gen/components/user_data_importer/mojom/bookmark_html_parser.mojom
+autoninja -C out/Default components/user_data_importer/mojom:mojom "$H-forward.h" "$H.h" "$H-shared.h"
+ls -l "out/Default/$H-forward.h"
 
 left=$(( DEADLINE - $(date +%s) ))
 [ "$left" -gt 600 ] || { echo "error: setup left no time to compile"; exit 1; }
