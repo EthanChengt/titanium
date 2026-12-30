@@ -14,6 +14,42 @@ else
     git -C "$SCRIPT_DIR/vanadium" fetch -q --depth 1 https://github.com/GrapheneOS/Vanadium.git $VANADIUM_COMMIT
     git -C "$SCRIPT_DIR/vanadium" checkout -q FETCH_HEAD
 fi
+# Read the signing secrets first, so a wrong password fails in minutes and not after hours
+KEYS="$SCRIPT_DIR/keys"
+rm -rf "$KEYS"; mkdir -p "$KEYS"
+if [ -n "$SIGNING_KEY_BASE64" ]; then
+    echo "$SIGNING_KEY_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYS/key.jks"
+    python3 - > "$KEYS/values" <<'PY'
+import base64, os, re, sys
+raw = os.environ.get('KEYSTORE_PROPERTIES', '')
+if not re.search(r'(?im)^\s*\w*(password|alias)\w*\s*[=:]', raw):
+    raw = base64.b64decode(''.join(raw.split())).decode()   # secret was stored as base64
+props = {}
+for line in raw.splitlines():
+    m = re.match(r'\s*([\w.]+)\s*[=:]\s*(.*?)\s*$', line)
+    if m:
+        props[re.sub(r'[._]', '', m[1]).lower()] = m[2].strip('"\'')
+store = props.get('storepassword')
+alias = props.get('keyalias') or props.get('alias')
+if not store or not alias:
+    sys.exit('error: KEYSTORE_PROPERTIES needs storePassword and keyAlias')
+for value in (store, props.get('keypassword') or store, alias):
+    print(value)
+PY
+    { IFS= read -r SP; IFS= read -r KP; IFS= read -r KA; } < "$KEYS/values"
+    rm "$KEYS/values"
+    keytool -list -keystore "$KEYS/key.jks" -storepass "$SP" -alias "$KA" > /dev/null \
+        || { echo "error: cannot open the keystore, check the password and alias"; exit 1; }
+    echo "signing: using your key"
+else
+    SP=public_password; KP=public_password; KA=ci
+    keytool -genkey -keystore "$KEYS/key.jks" -alias "$KA" -keyalg RSA -keysize 2048 -validity 10000 \
+        -storepass "$SP" -keypass "$KP" -dname "cn=Unofficial build"
+    echo "signing: SIGNING_KEY_BASE64 is not set, using a throwaway key"
+fi
+export SP KP
+unset SIGNING_KEY_BASE64 KEYSTORE_PROPERTIES
+
 git config --global user.name ci
 git config --global user.email ci@localhost
 
@@ -28,6 +64,7 @@ sync_chromium
 set +e
 source "$SCRIPT_DIR/patch.sh"
 set -e
+python3 "$SCRIPT_DIR/i18n.py"
 
 # Lighter than a release build, so that it fits a 4 core / 16 GB machine
 grep -vE '^(target_cpu|symbol_level|generate_linker_map) ' "$SCRIPT_DIR/args.gn" > out/Default/args.gn
@@ -62,20 +99,11 @@ if [ "$code" -ne 0 ]; then
     exit "$code"
 fi
 
-# Sign with your own key if the secrets are set, otherwise with a throwaway key
-if [ -n "$STORE_TEST_JKS" ]; then
-    set_keys
-else
-    mkdir -p "$SCRIPT_DIR/keys"
-    third_party/jdk/current/bin/keytool -genkey -keystore "$SCRIPT_DIR/keys/test.jks" -alias ci \
-        -keyalg RSA -keysize 2048 -validity 10000 -storepass public_password \
-        -keypass public_password -dname "cn=Unofficial build"
-    printf 'storePassword=public_password\nkeyPassword=public_password\nkeyAlias=ci\n' > "$SCRIPT_DIR/keys/local.properties"
-fi
 export PATH="$PWD/third_party/jdk/current/bin:$PATH"
-export ANDROID_HOME="$PWD/third_party/android_sdk/public"
+apksigner=$(find "$PWD/third_party/android_sdk/public/build-tools" -name apksigner | sort | tail -n 1)
 mkdir -p "$SCRIPT_DIR/out-apk"
 apk=$(find out/Default/apks -name 'Chrome*.apk' | head -n 1)
-sign_apk "$apk" "$SCRIPT_DIR/out-apk/titanium-$VERSION-arm64-v8a.apk"
-rm -rf "$SCRIPT_DIR/keys"
+"$apksigner" sign -verbose --alignment-preserved true --ks "$KEYS/key.jks" --ks-pass env:SP --key-pass env:KP \
+    --ks-key-alias "$KA" --out "$SCRIPT_DIR/out-apk/titanium-$VERSION-arm64-v8a.apk" "$apk"
+rm -rf "$KEYS"
 echo "done=true" >> "$GITHUB_OUTPUT"
