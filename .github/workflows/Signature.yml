@@ -1,4 +1,4 @@
-name: 测试签名配置
+name: Verify Secrets
 
 on:
   workflow_dispatch:
@@ -9,21 +9,27 @@ jobs:
     steps:
       - name: Check secrets exist
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
           KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
-        run: |
-          test -n "$KEYSTORE_BASE64" || { echo "KEYSTORE_BASE64 missing"; exit 1; }
-          test -n "$KEYSTORE_PROPERTIES" || { echo "KEYSTORE_PROPERTIES missing"; exit 1; }
-          echo "secrets present"
-
-      - name: Restore and verify keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > release.keystore
-          test -s release.keystore
+          test -n "$SIGNING_KEY_BASE64" || { echo "SIGNING_KEY_BASE64 missing"; exit 1; }
+          test -n "$KEYSTORE_PROPERTIES" || { echo "KEYSTORE_PROPERTIES missing"; exit 1; }
+          test -n "$KEYSTORE_PASSWORD" || { echo "KEYSTORE_PASSWORD missing"; exit 1; }
+          test -n "$KEY_ALIAS" || { echo "KEY_ALIAS missing"; exit 1; }
+          echo "SIGNING_KEY_BASE64 length: ${#SIGNING_KEY_BASE64}"
+          echo "KEYSTORE_PROPERTIES length: ${#KEYSTORE_PROPERTIES}"
+          echo "all secrets present"
+
+      - name: Restore and verify keystore
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > release.keystore
+          test -s release.keystore || { echo "decoded keystore is empty"; exit 1; }
           file release.keystore
           sha256sum release.keystore
           keytool -list -keystore release.keystore \
@@ -36,9 +42,13 @@ jobs:
           KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
         run: |
           printf '%s' "$KEYSTORE_PROPERTIES" | base64 --decode > keystore.properties
-          test -s keystore.properties
-          grep -q '^storeFile=' keystore.properties
-          grep -q '^storePassword=' keystore.properties
-          grep -q '^keyAlias=' keystore.properties
-          grep -q '^keyPassword=' keystore.properties
+          test -s keystore.properties || { echo "decoded properties is empty"; exit 1; }
+          grep -q '^storeFile=' keystore.properties || { echo "storeFile missing"; exit 1; }
+          grep -q '^storePassword=' keystore.properties || { echo "storePassword missing"; exit 1; }
+          grep -q '^keyAlias=' keystore.properties || { echo "keyAlias missing"; exit 1; }
+          grep -q '^keyPassword=' keystore.properties || { echo "keyPassword missing"; exit 1; }
           echo "properties OK"
+
+      - name: Cleanup
+        if: always()
+        run: rm -f release.keystore keystore.properties
