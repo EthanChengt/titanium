@@ -45,8 +45,8 @@ jobs:
       - name: Build
         id: build
         env:
-          LOCAL_TEST_JKS: ${{ secrets.LOCAL_TEST_JKS }}
-          STORE_TEST_JKS: ${{ secrets.STORE_TEST_JKS }}
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
         run: |
           set -o pipefail
           bash ci.sh 2>&1 | tee "$HOME/build.log"
