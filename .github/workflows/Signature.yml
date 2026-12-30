@@ -1,0 +1,44 @@
+name: 测试签名配置
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check secrets exist
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "KEYSTORE_BASE64 missing"; exit 1; }
+          test -n "$KEYSTORE_PROPERTIES" || { echo "KEYSTORE_PROPERTIES missing"; exit 1; }
+          echo "secrets present"
+
+      - name: Restore and verify keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+          test -s release.keystore
+          file release.keystore
+          sha256sum release.keystore
+          keytool -list -keystore release.keystore \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" > /dev/null
+          echo "keystore OK"
+
+      - name: Verify keystore.properties
+        env:
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+        run: |
+          printf '%s' "$KEYSTORE_PROPERTIES" | base64 --decode > keystore.properties
+          test -s keystore.properties
+          grep -q '^storeFile=' keystore.properties
+          grep -q '^storePassword=' keystore.properties
+          grep -q '^keyAlias=' keystore.properties
+          grep -q '^keyPassword=' keystore.properties
+          echo "properties OK"
