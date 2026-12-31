@@ -90,6 +90,11 @@ clang_use_chrome_plugins = false
 use_clang_modules = false
 use_remoteexec = false
 ARGS
+if [ -n "$EXPORT_ONLY" ]; then
+    rm -rf "$KEYS"
+    echo "export only: source is ready, not compiling"
+    exit 0
+fi
 gn gen out/Default
 df -h /
 
