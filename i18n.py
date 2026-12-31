@@ -75,7 +75,19 @@ def write(path, text):
 ENTRY = re.compile(r'<translation id="(\d+)"[^>]*>(.*?)</translation>', re.S)
 
 
+def load_extra():
+    """translations.tsv next to this script: English<TAB>Chinese, newlines written as \\n."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'translations.tsv')
+    if not os.path.exists(path):
+        return
+    for line in read(path).splitlines():
+        cells = line.split('\t')
+        if len(cells) >= 2 and cells[1].strip():
+            MANUAL[cells[0].replace('\\n', '\n')] = cells[1].replace('\\n', '\n')
+
+
 def main():
+    load_extra()
     files = [p for top in ('chrome', 'components', 'content', 'ui', 'extensions')
              for ext in ('grd', 'grdp')
              for p in glob.glob(f'{top}/**/*.{ext}', recursive=True)]
@@ -131,8 +143,30 @@ def main():
                 if node.get('translateable') == 'false':
                     untranslatable_fixed.add((path, node.get('name')))
                 if wanted not in xtbs[zh] and wanted not in new[zh]:
-                    new[zh][wanted] = MANUAL[text].replace('&', '&amp;').replace('<', '&lt;')
+                    body = MANUAL[text].replace('&', '&amp;').replace('<', '&lt;')
+                    # placeholder names in the Chinese text become placeholder tags again
+                    names = sorted({p.get('name') for p in node.findall('ph')}, key=len, reverse=True)
+                    if names:
+                        body = re.sub('|'.join(re.escape(n.upper()) for n in names),
+                                      lambda m: '<ph name="%s" />' % m.group(0), body)
+                    new[zh][wanted] = body
                     added += 1
+
+    # everything that will still show up in English
+    missing = {}
+    for path, tree in trees.items():
+        zh = zh_of.get(path)
+        if zh not in xtbs:
+            continue
+        for node in tree.iter('message'):
+            text = content(node)
+            wanted = message_id(text, node.get('meaning', ''))
+            hidden = node.get('translateable') == 'false' and text not in MANUAL
+            if text and not hidden and wanted not in xtbs[zh] and wanted not in new[zh]:
+                key = text.replace('\n', '\\n').replace('\t', ' ')
+                missing.setdefault(key, f"{path}:{node.get('name')}")
+    write('untranslated-zh-CN.tsv', ''.join(f'{k}\t\t{v}\n' for k, v in missing.items()))
+    print(f'i18n: {len(missing)} messages still have no zh-CN text, see untranslated-zh-CN.tsv')
 
     for path, name in untranslatable_fixed:
         text = read(path)
