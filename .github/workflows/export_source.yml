@@ -1,0 +1,72 @@
+name: Export patched source (no build)
+
+on:
+  workflow_dispatch:
+    inputs:
+      full_source:
+        description: Also pack the full source tree (many GB)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/local/.ghcup /opt/ghc /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h /
+
+      - name: Fetch and patch the source
+        env:
+          EXPORT_ONLY: "1"
+        run: bash ci.sh
+
+      - name: Pack translation files
+        run: |
+          cd chromium/src
+          { find chrome components content ui extensions -type f \( -name '*.grd' -o -name '*.grdp' -o -name '*_zh-CN.xtb' \)
+            echo untranslated-zh-CN.tsv
+            echo out/Default/args.gn
+          } > "$RUNNER_TEMP/strings.list"
+          tar -czf "$RUNNER_TEMP/strings.tar.gz" -T "$RUNNER_TEMP/strings.list"
+
+      - name: Upload translation files
+        uses: actions/upload-artifact@v4
+        with:
+          name: translation-files
+          path: ${{ runner.temp }}/strings.tar.gz
+          retention-days: 7
+
+      # Left out: git history, JDK, Android SDK/NDK, compilers, sysroots, PGO profiles, build output, web tests
+      - name: Pack full source
+        if: inputs.full_source
+        run: |
+          cd chromium
+          tar --exclude=.git --exclude=.cipd \
+              --exclude=src/third_party/jdk --exclude=src/third_party/android_sdk \
+              --exclude=src/third_party/android_ndk --exclude=src/third_party/android_toolchain \
+              --exclude=src/third_party/llvm-build --exclude=src/third_party/rust-toolchain \
+              --exclude=src/third_party/siso --exclude=src/third_party/ninja \
+              --exclude=src/third_party/node/linux --exclude=src/buildtools/linux64 \
+              --exclude='src/build/linux/debian_*sysroot' --exclude=src/chrome/build/pgo_profiles \
+              --exclude=src/third_party/blink/web_tests --exclude=src/chrome/test/data \
+              --exclude='src/out/Default/[!a]*' \
+              -cf - src | zstd -T0 -10 -o "$RUNNER_TEMP/source.tar.zst"
+          ls -lh "$RUNNER_TEMP/source.tar.zst"
+
+      - name: Upload full source
+        if: inputs.full_source
+        uses: actions/upload-artifact@v4
+        with:
+          name: patched-source
+          path: ${{ runner.temp }}/source.tar.zst
+          compression-level: 0
+          retention-days: 3
